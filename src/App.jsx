@@ -8,8 +8,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Flame,
+  Lock,
+  LogOut,
+  Mail,
   Minus,
   Plus,
+  ShieldCheck,
   Target,
   Trash2,
   Trophy,
@@ -20,7 +24,7 @@ import {
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const HABIT_STATUS = ["done", "missed", "skip"];
-const STORAGE_KEY = "daily-wins-state-v2";
+const AUTH_STORAGE_KEY = "daily-wins-auth-state-v1";
 
 const COLORS = [
   { name: "Fresh green", value: "#7bd027" },
@@ -123,17 +127,108 @@ function normalizeState(savedState) {
   };
 }
 
-function loadState() {
+function normalizeEmail(email) {
+  return email.trim().toLowerCase();
+}
+
+function normalizeAccount(account) {
+  const data = normalizeState(account.data || {});
+  return {
+    id: account.id || uid("account"),
+    name: account.name || data.profile?.name || "",
+    email: normalizeEmail(account.email || data.profile?.email || ""),
+    passwordHash: account.passwordHash || "",
+    passwordSalt: account.passwordSalt || "",
+    twoStep: {
+      enabled: true,
+      email: normalizeEmail(account.twoStep?.email || account.email || data.profile?.email || ""),
+      verifiedAt: account.twoStep?.verifiedAt || null
+    },
+    data
+  };
+}
+
+function createInitialAuthState() {
+  return {
+    version: 3,
+    activeAccountId: null,
+    accounts: []
+  };
+}
+
+function normalizeAuthState(savedState) {
+  if (!savedState || typeof savedState !== "object") {
+    return createInitialAuthState();
+  }
+
+  const accounts = Array.isArray(savedState.accounts)
+    ? savedState.accounts.map(normalizeAccount).filter((account) => account.email)
+    : [];
+  const activeAccountExists = accounts.some((account) => account.id === savedState.activeAccountId);
+
+  return {
+    version: 3,
+    activeAccountId: activeAccountExists ? savedState.activeAccountId : null,
+    accounts
+  };
+}
+
+function loadAuthState() {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? normalizeState(JSON.parse(saved)) : createInitialState();
+    const saved = localStorage.getItem(AUTH_STORAGE_KEY);
+    return saved ? normalizeAuthState(JSON.parse(saved)) : createInitialAuthState();
   } catch {
-    return createInitialState();
+    return createInitialAuthState();
   }
 }
 
-function saveState(nextState) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+function saveAuthState(nextState) {
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextState));
+}
+
+function createSalt() {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    bytes.forEach((_, index) => {
+      bytes[index] = Math.floor(Math.random() * 256);
+    });
+  }
+
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashPassword(email, password, salt) {
+  const normalizedEmail = normalizeEmail(email);
+  const value = `${salt}:${normalizedEmail}:${password}`;
+
+  if (typeof crypto === "undefined" || !crypto.subtle) {
+    let hash = 0;
+    for (let index = 0; index < value.length; index += 1) {
+      hash = (hash << 5) - hash + value.charCodeAt(index);
+      hash |= 0;
+    }
+    return `fallback-${Math.abs(hash).toString(16)}`;
+  }
+
+  const encoded = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", encoded);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function generateEmailCode() {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function maskEmail(email) {
+  const [name, domain] = email.split("@");
+  if (!domain) {
+    return email;
+  }
+
+  const visibleName = name.length <= 2 ? name : `${name.slice(0, 2)}...`;
+  return `${visibleName}@${domain}`;
 }
 
 function isScheduled(habit, date) {
@@ -309,12 +404,17 @@ function createHabitFromForm(formData) {
 }
 
 function App() {
-  const [state, setState] = useState(loadState);
+  const [authState, setAuthState] = useState(loadAuthState);
   const [activeView, setActiveView] = useState("habits");
   const [weekStart, setWeekStart] = useState(startOfWeek(new Date()));
   const [isHabitModalOpen, setIsHabitModalOpen] = useState(false);
   const [newGoalTitle, setNewGoalTitle] = useState("");
   const [newGoalNotes, setNewGoalNotes] = useState("");
+  const activeAccount = useMemo(
+    () => authState.accounts.find((account) => account.id === authState.activeAccountId) || null,
+    [authState.accounts, authState.activeAccountId]
+  );
+  const state = activeAccount?.data || createInitialState();
 
   const weekDays = useMemo(() => getWeekDays(weekStart), [weekStart]);
   const habitStats = useMemo(
@@ -338,7 +438,7 @@ function App() {
   const streakTargetSummary = getStreakTargetSummary(state.habits);
 
   useEffect(() => {
-    if (typeof window === "undefined" || !("Notification" in window)) {
+    if (!activeAccount || typeof window === "undefined" || !("Notification" in window)) {
       return undefined;
     }
 
@@ -349,9 +449,17 @@ function App() {
       ).padStart(2, "0")}`;
       const today = localISO(now);
 
-      setState((current) => {
+      setAuthState((current) => {
+        const accountIndex = current.accounts.findIndex(
+          (account) => account.id === current.activeAccountId
+        );
+        if (accountIndex === -1) {
+          return current;
+        }
+
+        const activeData = current.accounts[accountIndex].data;
         let changed = false;
-        const habits = current.habits.map((habit) => {
+        const habits = activeData.habits.map((habit) => {
           const reminder = habit.reminder || {};
           const alreadyMarked = Boolean(habit.records[today]);
           const shouldNotify =
@@ -388,29 +496,54 @@ function App() {
           return current;
         }
 
-        const next = { ...current, habits };
-        saveState(next);
+        const accounts = current.accounts.map((account, index) =>
+          index === accountIndex
+            ? { ...account, data: { ...account.data, habits } }
+            : account
+        );
+        const next = { ...current, accounts };
+        saveAuthState(next);
         return next;
       });
     }, 60000);
 
     return () => window.clearInterval(timer);
-  }, []);
+  }, [activeAccount]);
 
   function updateState(updater) {
-    setState((current) => {
-      const next = typeof updater === "function" ? updater(current) : updater;
-      saveState(next);
+    setAuthState((current) => {
+      const accountIndex = current.accounts.findIndex(
+        (account) => account.id === current.activeAccountId
+      );
+
+      if (accountIndex === -1) {
+        return current;
+      }
+
+      const currentData = current.accounts[accountIndex].data;
+      const nextData = typeof updater === "function" ? updater(currentData) : updater;
+      const accounts = current.accounts.map((account, index) =>
+        index === accountIndex ? { ...account, data: nextData } : account
+      );
+      const next = { ...current, accounts };
+      saveAuthState(next);
       return next;
     });
   }
 
-  function completeOnboarding({ profile, goals, habit }) {
+  async function completeOnboarding({ profile, password, twoStepEnabled, goals, habit }) {
     const today = localISO(new Date());
-    const nextState = {
+    const email = normalizeEmail(profile.email);
+    const passwordSalt = createSalt();
+    const passwordHash = await hashPassword(email, password, passwordSalt);
+    const accountId = uid("account");
+    const accountData = {
       version: 2,
       onboardingComplete: true,
-      profile,
+      profile: {
+        ...profile,
+        email
+      },
       habits: [habit],
       goals: goals.map((goalTitle) => ({
         id: uid("goal"),
@@ -421,8 +554,46 @@ function App() {
         completedAt: null
       }))
     };
-    saveState(nextState);
-    setState(nextState);
+    const nextAuthState = {
+      ...authState,
+      activeAccountId: accountId,
+      accounts: [
+        ...authState.accounts,
+        {
+          id: accountId,
+          name: profile.name,
+          email,
+          passwordHash,
+          passwordSalt,
+          twoStep: {
+            enabled: Boolean(twoStepEnabled),
+            email,
+            verifiedAt: new Date().toISOString()
+          },
+          data: accountData
+        }
+      ]
+    };
+
+    saveAuthState(nextAuthState);
+    setAuthState(nextAuthState);
+  }
+
+  function loginAccount(accountId) {
+    setAuthState((current) => {
+      const next = { ...current, activeAccountId: accountId };
+      saveAuthState(next);
+      return next;
+    });
+  }
+
+  function signOut() {
+    setAuthState((current) => {
+      const next = { ...current, activeAccountId: null };
+      saveAuthState(next);
+      return next;
+    });
+    setActiveView("habits");
   }
 
   function addHabit(formData) {
@@ -518,8 +689,14 @@ function App() {
     }));
   }
 
-  if (!state.onboardingComplete) {
-    return <OnboardingScreen onComplete={completeOnboarding} />;
+  if (!activeAccount) {
+    return (
+      <AuthScreen
+        accounts={authState.accounts}
+        onLogin={loginAccount}
+        onCreateAccount={completeOnboarding}
+      />
+    );
   }
 
   return (
@@ -539,6 +716,15 @@ function App() {
             onClick={() => setIsHabitModalOpen(true)}
           >
             <Plus aria-hidden="true" />
+          </button>
+          <button
+            className="icon-button icon-button--light"
+            type="button"
+            aria-label="Sign out"
+            title="Sign out"
+            onClick={signOut}
+          >
+            <LogOut aria-hidden="true" />
           </button>
         </div>
 
@@ -688,14 +874,197 @@ function App() {
   );
 }
 
-function OnboardingScreen({ onComplete }) {
+function AuthScreen({ accounts, onLogin, onCreateAccount }) {
+  const [mode, setMode] = useState(accounts.length > 0 ? "login" : "create");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [pendingChallenge, setPendingChallenge] = useState(null);
+  const [error, setError] = useState("");
+
+  if (mode === "create") {
+    return (
+      <OnboardingScreen
+        existingEmails={accounts.map((account) => account.email)}
+        onComplete={onCreateAccount}
+        onShowLogin={accounts.length > 0 ? () => setMode("login") : null}
+      />
+    );
+  }
+
+  async function handleLogin(event) {
+    event.preventDefault();
+    setError("");
+
+    const account = accounts.find((candidate) => candidate.email === normalizeEmail(email));
+    if (!account) {
+      setError("No account found for that email.");
+      return;
+    }
+
+    const passwordHash = await hashPassword(email, password, account.passwordSalt);
+    if (passwordHash !== account.passwordHash) {
+      setError("Email or password is incorrect.");
+      return;
+    }
+
+    if (account.twoStep?.enabled) {
+      setPendingChallenge({
+        accountId: account.id,
+        email: account.twoStep.email || account.email,
+        code: generateEmailCode(),
+        expiresAt: Date.now() + 10 * 60 * 1000
+      });
+      setCode("");
+      return;
+    }
+
+    onLogin(account.id);
+  }
+
+  function verifyCode(event) {
+    event.preventDefault();
+    setError("");
+
+    if (!pendingChallenge) {
+      setError("Start login again.");
+      return;
+    }
+
+    if (Date.now() > pendingChallenge.expiresAt) {
+      setPendingChallenge(null);
+      setError("That code expired.");
+      return;
+    }
+
+    if (code.trim() !== pendingChallenge.code) {
+      setError("That code does not match.");
+      return;
+    }
+
+    onLogin(pendingChallenge.accountId);
+  }
+
+  return (
+    <div className="onboarding-page">
+      <main className="onboarding-shell">
+        <div className="onboarding-heading">
+          <p className="eyebrow">Daily Wins</p>
+          <h1>Log in to your tracker</h1>
+        </div>
+
+        <section className="onboarding-panel" aria-labelledby="login-title">
+          <div className="panel-title">
+            {pendingChallenge ? <ShieldCheck aria-hidden="true" /> : <Lock aria-hidden="true" />}
+            <div>
+              <p className="eyebrow">{pendingChallenge ? "Email code" : "Account"}</p>
+              <h2 id="login-title">{pendingChallenge ? "Two-step login" : "Welcome back"}</h2>
+            </div>
+          </div>
+
+          {!pendingChallenge ? (
+            <form className="onboarding-form" onSubmit={handleLogin}>
+              <label>
+                <span>Email</span>
+                <input
+                  autoFocus
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="you@example.com"
+                />
+              </label>
+              <label>
+                <span>Password</span>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="Password"
+                />
+              </label>
+              {error && <p className="form-error">{error}</p>}
+              <button className="primary-button" type="submit" disabled={!email.trim() || !password}>
+                <ArrowRight aria-hidden="true" />
+                Log in
+              </button>
+            </form>
+          ) : (
+            <form className="onboarding-form" onSubmit={verifyCode}>
+              <div className="email-code-card">
+                <Mail aria-hidden="true" />
+                <div>
+                  <span>{maskEmail(pendingChallenge.email)}</span>
+                  <strong>{pendingChallenge.code}</strong>
+                </div>
+              </div>
+              <label>
+                <span>Enter email code</span>
+                <input
+                  autoFocus
+                  inputMode="numeric"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  placeholder="000000"
+                />
+              </label>
+              {error && <p className="form-error">{error}</p>}
+              <div className="button-row">
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => {
+                    setPendingChallenge(null);
+                    setCode("");
+                    setError("");
+                  }}
+                >
+                  <X aria-hidden="true" />
+                  Cancel
+                </button>
+                <button className="primary-button" type="submit" disabled={code.trim().length < 6}>
+                  <ShieldCheck aria-hidden="true" />
+                  Verify
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="auth-switch">
+            <button className="secondary-button" type="button" onClick={() => setMode("create")}>
+              <Plus aria-hidden="true" />
+              Create account
+            </button>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [twoStepEnabled, setTwoStepEnabled] = useState(true);
+  const [emailCode, setEmailCode] = useState("");
+  const [enteredEmailCode, setEnteredEmailCode] = useState("");
   const [goals, setGoals] = useState(["", "", "", "", ""]);
   const [habitForm, setHabitForm] = useState(createBlankHabitForm());
   const filledGoals = goals.map((goal) => goal.trim()).filter(Boolean);
-  const canContinueAccount = name.trim().length > 0;
+  const normalizedEmail = normalizeEmail(email);
+  const emailAlreadyExists = existingEmails.includes(normalizedEmail);
+  const emailLooksValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
+  const canContinueAccount =
+    name.trim().length > 0 &&
+    emailLooksValid &&
+    password.length >= 8 &&
+    password === confirmPassword &&
+    !emailAlreadyExists;
+  const canContinueVerification =
+    !twoStepEnabled || (emailCode.length === 6 && enteredEmailCode.trim() === emailCode);
   const canContinueGoals = filledGoals.length >= 5;
   const canFinish =
     habitForm.title.trim().length > 0 &&
@@ -714,6 +1083,21 @@ function OnboardingScreen({ onComplete }) {
     setGoals((current) => current.filter((_, goalIndex) => goalIndex !== index));
   }
 
+  function continueFromAccount() {
+    if (!canContinueAccount) {
+      return;
+    }
+
+    if (twoStepEnabled) {
+      setEmailCode(generateEmailCode());
+      setEnteredEmailCode("");
+      setStep(1);
+      return;
+    }
+
+    setStep(2);
+  }
+
   async function finishOnboarding(event) {
     event.preventDefault();
     if (!canFinish) {
@@ -725,9 +1109,11 @@ function OnboardingScreen({ onComplete }) {
       profile: {
         id: uid("profile"),
         name: name.trim(),
-        email: email.trim(),
+        email: normalizedEmail,
         createdAt: localISO(new Date())
       },
+      password,
+      twoStepEnabled,
       goals: filledGoals,
       habit: createHabitFromForm({
         ...habitForm,
@@ -745,7 +1131,7 @@ function OnboardingScreen({ onComplete }) {
         </div>
 
         <div className="stepper" aria-label="Setup steps">
-          {["Account", "Goals", "Habit"].map((label, index) => (
+          {["Account", "Verify", "Goals", "Habit"].map((label, index) => (
             <span key={label} className={index <= step ? "active" : ""}>
               {label}
             </span>
@@ -781,25 +1167,112 @@ function OnboardingScreen({ onComplete }) {
                   placeholder="you@example.com"
                 />
               </label>
+              <label>
+                <span>Password</span>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="At least 8 characters"
+                />
+              </label>
+              <label>
+                <span>Confirm password</span>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  placeholder="Repeat password"
+                />
+              </label>
+              <label className="toggle-row">
+                <span>
+                  <ShieldCheck aria-hidden="true" />
+                  Email two-step
+                </span>
+                <input
+                  type="checkbox"
+                  checked={twoStepEnabled}
+                  onChange={(event) => setTwoStepEnabled(event.target.checked)}
+                />
+              </label>
+              {emailAlreadyExists && <p className="form-error">An account already uses that email.</p>}
+              {password && password.length < 8 && <p className="form-error">Password needs at least 8 characters.</p>}
+              {confirmPassword && password !== confirmPassword && <p className="form-error">Passwords do not match.</p>}
               <button
                 className="primary-button"
                 type="button"
                 disabled={!canContinueAccount}
-                onClick={() => setStep(1)}
+                onClick={continueFromAccount}
               >
                 <ArrowRight aria-hidden="true" />
                 Continue
               </button>
+              {onShowLogin && (
+                <button className="secondary-button" type="button" onClick={onShowLogin}>
+                  <Lock aria-hidden="true" />
+                  Log in
+                </button>
+              )}
             </div>
           </section>
         )}
 
         {step === 1 && (
+          <section className="onboarding-panel" aria-labelledby="verify-title">
+            <div className="panel-title">
+              <Mail aria-hidden="true" />
+              <div>
+                <p className="eyebrow">Step 2</p>
+                <h2 id="verify-title">Verify email</h2>
+              </div>
+            </div>
+            <div className="onboarding-form">
+              <div className="email-code-card">
+                <Mail aria-hidden="true" />
+                <div>
+                  <span>{maskEmail(normalizedEmail)}</span>
+                  <strong>{emailCode}</strong>
+                </div>
+              </div>
+              <label>
+                <span>Enter email code</span>
+                <input
+                  autoFocus
+                  inputMode="numeric"
+                  value={enteredEmailCode}
+                  onChange={(event) => setEnteredEmailCode(event.target.value)}
+                  placeholder="000000"
+                />
+              </label>
+              {enteredEmailCode && !canContinueVerification && (
+                <p className="form-error">That code does not match.</p>
+              )}
+              <div className="button-row">
+                <button className="secondary-button" type="button" onClick={() => setStep(0)}>
+                  <ChevronLeft aria-hidden="true" />
+                  Back
+                </button>
+                <button
+                  className="primary-button"
+                  type="button"
+                  disabled={!canContinueVerification}
+                  onClick={() => setStep(2)}
+                >
+                  <ShieldCheck aria-hidden="true" />
+                  Verify
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {step === 2 && (
           <section className="onboarding-panel" aria-labelledby="goals-setup-title">
             <div className="panel-title">
               <Target aria-hidden="true" />
               <div>
-                <p className="eyebrow">Step 2</p>
+                <p className="eyebrow">Step 3</p>
                 <h2 id="goals-setup-title">Add at least five goals</h2>
               </div>
               <span className="completion-badge">{filledGoals.length}/5</span>
@@ -839,7 +1312,7 @@ function OnboardingScreen({ onComplete }) {
                 className="primary-button"
                 type="button"
                 disabled={!canContinueGoals}
-                onClick={() => setStep(2)}
+                onClick={() => setStep(3)}
               >
                 <ArrowRight aria-hidden="true" />
                 Continue
@@ -848,12 +1321,12 @@ function OnboardingScreen({ onComplete }) {
           </section>
         )}
 
-        {step === 2 && (
+        {step === 3 && (
           <section className="onboarding-panel" aria-labelledby="habit-setup-title">
             <div className="panel-title">
               <CalendarDays aria-hidden="true" />
               <div>
-                <p className="eyebrow">Step 3</p>
+                <p className="eyebrow">Step 4</p>
                 <h2 id="habit-setup-title">Create your first habit</h2>
               </div>
             </div>
