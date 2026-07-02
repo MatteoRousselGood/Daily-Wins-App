@@ -6,7 +6,9 @@ A private habit and goal tracker for building daily consistency.
 
 - Create custom habits with a title, details, colour, and weekly schedule.
 - Mark scheduled days as done, missed, or skipped.
-- Track streaks and overall completion percentages.
+- Start with a first-run account setup, at least five personal goals, and a first habit.
+- Set notification reminder preferences and a streak target for each habit.
+- Track daily streak progress and overall completion percentages.
 - Add personal goals and tick them off with a small completion animation.
 - View two-week completion charts and a habit streak board.
 - Saves data in the browser with local storage.

@@ -1,6 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowRight,
   BarChart3,
+  Bell,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -11,13 +13,14 @@ import {
   Target,
   Trash2,
   Trophy,
+  User,
   X
 } from "lucide-react";
 
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const HABIT_STATUS = ["done", "missed", "skip"];
-const STORAGE_KEY = "daily-wins-state-v1";
+const STORAGE_KEY = "daily-wins-state-v2";
 
 const COLORS = [
   { name: "Fresh green", value: "#7bd027" },
@@ -70,86 +73,60 @@ function isFuture(date) {
 }
 
 function uid(prefix) {
-  return `${prefix}-${crypto.randomUUID()}`;
-}
-
-function buildSeedRecords(frequency, offset = 0) {
-  const records = {};
-  const today = new Date();
-
-  for (let daysAgo = 26; daysAgo >= 0; daysAgo -= 1) {
-    const date = addDays(today, -daysAgo);
-    const dayIndex = mondayIndex(date);
-    if (!frequency.includes(dayIndex)) {
-      continue;
-    }
-
-    const rhythm = (daysAgo + offset) % 9;
-    records[localISO(date)] = rhythm === 0 ? "missed" : rhythm === 4 ? "skip" : "done";
-  }
-
-  return records;
+  const id =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${id}`;
 }
 
 function createInitialState() {
-  const today = new Date();
-  const createdAt = localISO(addDays(today, -26));
+  return {
+    version: 2,
+    onboardingComplete: false,
+    profile: null,
+    habits: [],
+    goals: []
+  };
+}
+
+function normalizeHabit(habit) {
+  return {
+    ...habit,
+    details: habit.details || "",
+    frequency: habit.frequency?.length ? habit.frequency : [0, 1, 2, 3, 4],
+    color: habit.color || COLORS[0].value,
+    createdAt: habit.createdAt || localISO(new Date()),
+    targetStreak: Number(habit.targetStreak) || 7,
+    reminder: {
+      enabled: false,
+      time: "09:00",
+      permission: "default",
+      lastNotifiedDate: null,
+      ...(habit.reminder || {})
+    },
+    records: habit.records || {}
+  };
+}
+
+function normalizeState(savedState) {
+  if (!savedState || typeof savedState !== "object") {
+    return createInitialState();
+  }
 
   return {
-    habits: [
-      {
-        id: "habit-morning-walk",
-        title: "Morning walk",
-        details: "Move before checking your phone.",
-        frequency: [0, 1, 2, 3, 4],
-        color: "#7bd027",
-        createdAt,
-        records: buildSeedRecords([0, 1, 2, 3, 4], 1)
-      },
-      {
-        id: "habit-read",
-        title: "Read 20 minutes",
-        details: "Books, learning, or anything that makes you sharper.",
-        frequency: [0, 1, 2, 3, 4, 5, 6],
-        color: "#1c9aa9",
-        createdAt,
-        records: buildSeedRecords([0, 1, 2, 3, 4, 5, 6], 3)
-      },
-      {
-        id: "habit-plan",
-        title: "Plan tomorrow",
-        details: "Pick the three wins that would make tomorrow count.",
-        frequency: [0, 1, 2, 3, 6],
-        color: "#263f8c",
-        createdAt,
-        records: buildSeedRecords([0, 1, 2, 3, 6], 5)
-      }
-    ],
-    goals: [
-      {
-        id: "goal-first-week",
-        title: "Complete a full tracking week",
-        notes: "Mark every scheduled habit for seven days.",
-        completed: false,
-        createdAt: localISO(today),
-        completedAt: null
-      },
-      {
-        id: "goal-stretch",
-        title: "Build a 10 day streak",
-        notes: "Keep one habit alive long enough to feel automatic.",
-        completed: true,
-        createdAt: localISO(addDays(today, -12)),
-        completedAt: localISO(addDays(today, -2))
-      }
-    ]
+    version: 2,
+    onboardingComplete: Boolean(savedState.onboardingComplete),
+    profile: savedState.profile || null,
+    habits: Array.isArray(savedState.habits) ? savedState.habits.map(normalizeHabit) : [],
+    goals: Array.isArray(savedState.goals) ? savedState.goals : []
   };
 }
 
 function loadState() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? JSON.parse(saved) : createInitialState();
+    return saved ? normalizeState(JSON.parse(saved)) : createInitialState();
   } catch {
     return createInitialState();
   }
@@ -200,13 +177,17 @@ function getHabitStats(habit) {
 
   const counted = done + missed;
   const overall = counted === 0 ? 0 : Math.round((done / counted) * 100);
+  const streak = getHabitStreak(habit);
+  const targetStreak = Number(habit.targetStreak) || 7;
 
   return {
     done,
     missed,
     skipped,
     overall,
-    streak: getHabitStreak(habit)
+    streak,
+    targetStreak,
+    streakProgress: Math.min(100, Math.round((streak / targetStreak) * 100))
   };
 }
 
@@ -279,8 +260,52 @@ function getTodaySummary(habits) {
   return { scheduled: scheduled.length, done, missed, skipped, open };
 }
 
-function getLongestStreak(habits) {
-  return habits.reduce((best, habit) => Math.max(best, getHabitStats(habit).streak), 0);
+function getStreakTargetSummary(habits) {
+  return habits.reduce(
+    (best, habit) => {
+      const stats = getHabitStats(habit);
+      const progress = stats.targetStreak === 0 ? 0 : stats.streak / stats.targetStreak;
+      return best.target === 0 || progress > best.progress
+        ? { current: stats.streak, target: stats.targetStreak, progress }
+        : best;
+    },
+    { current: 0, target: 0, progress: 0 }
+  );
+}
+
+async function requestReminderPermission() {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    return "unavailable";
+  }
+
+  if (Notification.permission === "granted" || Notification.permission === "denied") {
+    return Notification.permission;
+  }
+
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return "default";
+  }
+}
+
+function createHabitFromForm(formData) {
+  return normalizeHabit({
+    id: uid("habit"),
+    title: formData.title.trim(),
+    details: formData.details.trim(),
+    frequency: formData.frequency,
+    color: formData.color,
+    createdAt: localISO(new Date()),
+    targetStreak: Number(formData.targetStreak) || 7,
+    reminder: {
+      enabled: Boolean(formData.reminderEnabled),
+      time: formData.reminderTime || "09:00",
+      permission: formData.reminderPermission || "default",
+      lastNotifiedDate: null
+    },
+    records: {}
+  });
 }
 
 function App() {
@@ -310,7 +335,67 @@ function App() {
   );
   const todaySummary = useMemo(() => getTodaySummary(state.habits), [state.habits]);
   const completedGoals = state.goals.filter((goal) => goal.completed).length;
-  const longestStreak = getLongestStreak(state.habits);
+  const streakTargetSummary = getStreakTargetSummary(state.habits);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      return undefined;
+    }
+
+    const timer = window.setInterval(() => {
+      const now = new Date();
+      const currentTime = `${String(now.getHours()).padStart(2, "0")}:${String(
+        now.getMinutes()
+      ).padStart(2, "0")}`;
+      const today = localISO(now);
+
+      setState((current) => {
+        let changed = false;
+        const habits = current.habits.map((habit) => {
+          const reminder = habit.reminder || {};
+          const alreadyMarked = Boolean(habit.records[today]);
+          const shouldNotify =
+            reminder.enabled &&
+            reminder.permission === "granted" &&
+            reminder.time === currentTime &&
+            reminder.lastNotifiedDate !== today &&
+            isScheduled(habit, now) &&
+            !alreadyMarked;
+
+          if (!shouldNotify) {
+            return habit;
+          }
+
+          try {
+            new Notification(`Daily Wins: ${habit.title}`, {
+              body: `Streak target: ${getHabitStreak(habit)}/${habit.targetStreak} days`
+            });
+          } catch {
+            return habit;
+          }
+
+          changed = true;
+          return {
+            ...habit,
+            reminder: {
+              ...reminder,
+              lastNotifiedDate: today
+            }
+          };
+        });
+
+        if (!changed) {
+          return current;
+        }
+
+        const next = { ...current, habits };
+        saveState(next);
+        return next;
+      });
+    }, 60000);
+
+    return () => window.clearInterval(timer);
+  }, []);
 
   function updateState(updater) {
     setState((current) => {
@@ -320,16 +405,28 @@ function App() {
     });
   }
 
-  function addHabit(formData) {
-    const habit = {
-      id: uid("habit"),
-      title: formData.title.trim(),
-      details: formData.details.trim(),
-      frequency: formData.frequency,
-      color: formData.color,
-      createdAt: localISO(new Date()),
-      records: {}
+  function completeOnboarding({ profile, goals, habit }) {
+    const today = localISO(new Date());
+    const nextState = {
+      version: 2,
+      onboardingComplete: true,
+      profile,
+      habits: [habit],
+      goals: goals.map((goalTitle) => ({
+        id: uid("goal"),
+        title: goalTitle.trim(),
+        notes: "",
+        completed: false,
+        createdAt: today,
+        completedAt: null
+      }))
     };
+    saveState(nextState);
+    setState(nextState);
+  }
+
+  function addHabit(formData) {
+    const habit = createHabitFromForm(formData);
 
     updateState((current) => ({
       ...current,
@@ -421,6 +518,10 @@ function App() {
     }));
   }
 
+  if (!state.onboardingComplete) {
+    return <OnboardingScreen onComplete={completeOnboarding} />;
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -428,6 +529,7 @@ function App() {
           <div>
             <p className="eyebrow">Private tracker</p>
             <h1>Daily Wins</h1>
+            {state.profile?.name && <p className="hello-line">Hi, {state.profile.name}</p>}
           </div>
           <button
             className="icon-button icon-button--light"
@@ -442,7 +544,11 @@ function App() {
 
         <div className="summary-strip" aria-label="Today summary">
           <SummaryPill icon={<CalendarDays />} label="Today" value={`${todaySummary.done}/${todaySummary.scheduled}`} />
-          <SummaryPill icon={<Flame />} label="Best streak" value={`${longestStreak}d`} />
+          <SummaryPill
+            icon={<Flame />}
+            label="Streak goal"
+            value={streakTargetSummary.target ? `${streakTargetSummary.current}/${streakTargetSummary.target}d` : "0d"}
+          />
           <SummaryPill icon={<Trophy />} label="Goals" value={`${completedGoals}/${state.goals.length}`} />
         </div>
 
@@ -483,18 +589,27 @@ function App() {
               </div>
             </div>
 
-            <div className="habits-list">
-              {state.habits.map((habit) => (
-                <HabitCard
-                  key={habit.id}
-                  habit={habit}
-                  stats={habitStats[habit.id]}
-                  weekDays={weekDays}
-                  onCycleStatus={cycleHabitStatus}
-                  onDelete={deleteHabit}
-                />
-              ))}
-            </div>
+            {state.habits.length === 0 ? (
+              <EmptyState
+                icon={<CalendarDays />}
+                title="No habits yet"
+                actionLabel="Create habit"
+                onAction={() => setIsHabitModalOpen(true)}
+              />
+            ) : (
+              <div className="habits-list">
+                {state.habits.map((habit) => (
+                  <HabitCard
+                    key={habit.id}
+                    habit={habit}
+                    stats={habitStats[habit.id]}
+                    weekDays={weekDays}
+                    onCycleStatus={cycleHabitStatus}
+                    onDelete={deleteHabit}
+                  />
+                ))}
+              </div>
+            )}
           </section>
         )}
 
@@ -573,6 +688,189 @@ function App() {
   );
 }
 
+function OnboardingScreen({ onComplete }) {
+  const [step, setStep] = useState(0);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [goals, setGoals] = useState(["", "", "", "", ""]);
+  const [habitForm, setHabitForm] = useState(createBlankHabitForm());
+  const filledGoals = goals.map((goal) => goal.trim()).filter(Boolean);
+  const canContinueAccount = name.trim().length > 0;
+  const canContinueGoals = filledGoals.length >= 5;
+  const canFinish =
+    habitForm.title.trim().length > 0 &&
+    habitForm.frequency.length > 0 &&
+    Number(habitForm.targetStreak) > 0;
+
+  function updateGoal(index, value) {
+    setGoals((current) => current.map((goal, goalIndex) => (goalIndex === index ? value : goal)));
+  }
+
+  function addGoalField() {
+    setGoals((current) => [...current, ""]);
+  }
+
+  function removeGoalField(index) {
+    setGoals((current) => current.filter((_, goalIndex) => goalIndex !== index));
+  }
+
+  async function finishOnboarding(event) {
+    event.preventDefault();
+    if (!canFinish) {
+      return;
+    }
+
+    const permission = habitForm.reminderEnabled ? await requestReminderPermission() : "default";
+    onComplete({
+      profile: {
+        id: uid("profile"),
+        name: name.trim(),
+        email: email.trim(),
+        createdAt: localISO(new Date())
+      },
+      goals: filledGoals,
+      habit: createHabitFromForm({
+        ...habitForm,
+        reminderPermission: permission
+      })
+    });
+  }
+
+  return (
+    <div className="onboarding-page">
+      <main className="onboarding-shell">
+        <div className="onboarding-heading">
+          <p className="eyebrow">Daily Wins</p>
+          <h1>Build your private tracker</h1>
+        </div>
+
+        <div className="stepper" aria-label="Setup steps">
+          {["Account", "Goals", "Habit"].map((label, index) => (
+            <span key={label} className={index <= step ? "active" : ""}>
+              {label}
+            </span>
+          ))}
+        </div>
+
+        {step === 0 && (
+          <section className="onboarding-panel" aria-labelledby="account-title">
+            <div className="panel-title">
+              <User aria-hidden="true" />
+              <div>
+                <p className="eyebrow">Step 1</p>
+                <h2 id="account-title">Create account</h2>
+              </div>
+            </div>
+            <div className="onboarding-form">
+              <label>
+                <span>Name</span>
+                <input
+                  autoFocus
+                  type="text"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="Matteo"
+                />
+              </label>
+              <label>
+                <span>Email</span>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="you@example.com"
+                />
+              </label>
+              <button
+                className="primary-button"
+                type="button"
+                disabled={!canContinueAccount}
+                onClick={() => setStep(1)}
+              >
+                <ArrowRight aria-hidden="true" />
+                Continue
+              </button>
+            </div>
+          </section>
+        )}
+
+        {step === 1 && (
+          <section className="onboarding-panel" aria-labelledby="goals-setup-title">
+            <div className="panel-title">
+              <Target aria-hidden="true" />
+              <div>
+                <p className="eyebrow">Step 2</p>
+                <h2 id="goals-setup-title">Add at least five goals</h2>
+              </div>
+              <span className="completion-badge">{filledGoals.length}/5</span>
+            </div>
+            <div className="goal-stack">
+              {goals.map((goal, index) => (
+                <div className="goal-input-row" key={`goal-${index}`}>
+                  <label>
+                    <span>Goal {index + 1}</span>
+                    <input
+                      type="text"
+                      value={goal}
+                      onChange={(event) => updateGoal(index, event.target.value)}
+                      placeholder="Write a goal"
+                    />
+                  </label>
+                  {goals.length > 5 && (
+                    <button
+                      className="icon-button icon-button--danger"
+                      type="button"
+                      aria-label={`Remove goal ${index + 1}`}
+                      title={`Remove goal ${index + 1}`}
+                      onClick={() => removeGoalField(index)}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="button-row">
+              <button className="secondary-button" type="button" onClick={addGoalField}>
+                <Plus aria-hidden="true" />
+                Add goal
+              </button>
+              <button
+                className="primary-button"
+                type="button"
+                disabled={!canContinueGoals}
+                onClick={() => setStep(2)}
+              >
+                <ArrowRight aria-hidden="true" />
+                Continue
+              </button>
+            </div>
+          </section>
+        )}
+
+        {step === 2 && (
+          <section className="onboarding-panel" aria-labelledby="habit-setup-title">
+            <div className="panel-title">
+              <CalendarDays aria-hidden="true" />
+              <div>
+                <p className="eyebrow">Step 3</p>
+                <h2 id="habit-setup-title">Create your first habit</h2>
+              </div>
+            </div>
+            <form className="habit-form" onSubmit={finishOnboarding}>
+              <HabitFields form={habitForm} onChange={setHabitForm} autoFocus />
+              <button className="primary-button" type="submit" disabled={!canFinish}>
+                <Check aria-hidden="true" />
+                Start tracking
+              </button>
+            </form>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
+
 function SummaryPill({ icon, label, value }) {
   return (
     <div className="summary-pill">
@@ -601,6 +899,7 @@ function HabitCard({ habit, stats, weekDays, onCycleStatus, onDelete }) {
   const frequencyText = habit.frequency.length === 7
     ? "Every day"
     : habit.frequency.map((day) => DAY_LABELS[day]).join(", ");
+  const reminderText = habit.reminder?.enabled ? habit.reminder.time : "Off";
 
   return (
     <article className="habit-card" style={{ "--accent": habit.color }}>
@@ -608,7 +907,7 @@ function HabitCard({ habit, stats, weekDays, onCycleStatus, onDelete }) {
         <div>
           <h3>{habit.title}</h3>
           <p>
-            Streak: +{stats.streak} | Overall: {stats.overall}% | {frequencyText}
+            Streak: {stats.streak}/{stats.targetStreak}d | Overall: {stats.overall}% | {frequencyText}
           </p>
         </div>
         <button
@@ -623,6 +922,27 @@ function HabitCard({ habit, stats, weekDays, onCycleStatus, onDelete }) {
       </div>
 
       {habit.details && <p className="habit-details">{habit.details}</p>}
+
+      <div className="habit-meta-row">
+        <span>
+          <Bell aria-hidden="true" />
+          {reminderText}
+        </span>
+        <span>
+          <Flame aria-hidden="true" />
+          {stats.streakProgress}%
+        </span>
+      </div>
+
+      <div className="target-progress" aria-label={`${habit.title} streak progress`}>
+        <div>
+          <span>Streak target</span>
+          <strong>{stats.streak}/{stats.targetStreak} days</strong>
+        </div>
+        <div className="progress-meter">
+          <span style={{ width: `${stats.streakProgress}%` }} />
+        </div>
+      </div>
 
       <div className="day-row" aria-label={`${habit.title} week tracker`}>
         {weekDays.map((date) => {
@@ -658,27 +978,30 @@ function HabitCard({ habit, stats, weekDays, onCycleStatus, onDelete }) {
   );
 }
 
+function createBlankHabitForm() {
+  return {
+    title: "",
+    details: "",
+    frequency: [0, 1, 2, 3, 4],
+    color: COLORS[0].value,
+    reminderEnabled: false,
+    reminderTime: "09:00",
+    targetStreak: 7
+  };
+}
+
 function HabitModal({ onClose, onSubmit }) {
-  const [title, setTitle] = useState("");
-  const [details, setDetails] = useState("");
-  const [frequency, setFrequency] = useState([0, 1, 2, 3, 4]);
-  const [color, setColor] = useState(COLORS[0].value);
+  const [form, setForm] = useState(createBlankHabitForm);
+  const canSubmit = form.title.trim() && form.frequency.length > 0 && Number(form.targetStreak) > 0;
 
-  function toggleDay(dayIndex) {
-    setFrequency((current) =>
-      current.includes(dayIndex)
-        ? current.filter((day) => day !== dayIndex)
-        : [...current, dayIndex].sort()
-    );
-  }
-
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
-    if (!title.trim() || frequency.length === 0) {
+    if (!canSubmit) {
       return;
     }
 
-    onSubmit({ title, details, frequency, color });
+    const permission = form.reminderEnabled ? await requestReminderPermission() : "default";
+    onSubmit({ ...form, reminderPermission: permission });
   }
 
   return (
@@ -695,68 +1018,121 @@ function HabitModal({ onClose, onSubmit }) {
         </div>
 
         <form className="habit-form" onSubmit={handleSubmit}>
-          <label>
-            <span>Title</span>
-            <input
-              autoFocus
-              type="text"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="No desserts"
-            />
-          </label>
-
-          <label>
-            <span>Details</span>
-            <textarea
-              value={details}
-              onChange={(event) => setDetails(event.target.value)}
-              placeholder="What counts as a win?"
-              rows="3"
-            />
-          </label>
-
-          <fieldset>
-            <legend>How often?</legend>
-            <div className="day-picker">
-              {DAY_LABELS.map((day, index) => (
-                <button
-                  key={day}
-                  type="button"
-                  className={frequency.includes(index) ? "selected" : ""}
-                  aria-pressed={frequency.includes(index)}
-                  onClick={() => toggleDay(index)}
-                >
-                  {day}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-
-          <fieldset>
-            <legend>Colour</legend>
-            <div className="color-picker">
-              {COLORS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={color === option.value ? "selected" : ""}
-                  style={{ "--swatch": option.value }}
-                  aria-label={option.name}
-                  title={option.name}
-                  onClick={() => setColor(option.value)}
-                />
-              ))}
-            </div>
-          </fieldset>
-
-          <button className="primary-button" type="submit" disabled={!title.trim() || frequency.length === 0}>
+          <HabitFields form={form} onChange={setForm} autoFocus />
+          <button className="primary-button" type="submit" disabled={!canSubmit}>
             <Plus aria-hidden="true" />
             Create habit
           </button>
         </form>
       </div>
     </div>
+  );
+}
+
+function HabitFields({ form, onChange, autoFocus = false }) {
+  function patchForm(patch) {
+    onChange((current) => ({ ...current, ...patch }));
+  }
+
+  function toggleDay(dayIndex) {
+    onChange((current) => ({
+      ...current,
+      frequency: current.frequency.includes(dayIndex)
+        ? current.frequency.filter((day) => day !== dayIndex)
+        : [...current.frequency, dayIndex].sort()
+    }));
+  }
+
+  return (
+    <>
+      <label>
+        <span>Title</span>
+        <input
+          autoFocus={autoFocus}
+          type="text"
+          value={form.title}
+          onChange={(event) => patchForm({ title: event.target.value })}
+          placeholder="Morning walk"
+        />
+      </label>
+
+      <label>
+        <span>Details</span>
+        <textarea
+          value={form.details}
+          onChange={(event) => patchForm({ details: event.target.value })}
+          placeholder="What counts as a win?"
+          rows="3"
+        />
+      </label>
+
+      <fieldset>
+        <legend>How often?</legend>
+        <div className="day-picker">
+          {DAY_LABELS.map((day, index) => (
+            <button
+              key={day}
+              type="button"
+              className={form.frequency.includes(index) ? "selected" : ""}
+              aria-pressed={form.frequency.includes(index)}
+              onClick={() => toggleDay(index)}
+            >
+              {day}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
+      <div className="split-fields">
+        <label>
+          <span>Streak goal</span>
+          <input
+            type="number"
+            min="1"
+            value={form.targetStreak}
+            onChange={(event) => patchForm({ targetStreak: event.target.value })}
+          />
+        </label>
+        <label>
+          <span>Reminder time</span>
+          <input
+            type="time"
+            value={form.reminderTime}
+            disabled={!form.reminderEnabled}
+            onChange={(event) => patchForm({ reminderTime: event.target.value })}
+          />
+        </label>
+      </div>
+
+      <label className="toggle-row">
+        <span>
+          <Bell aria-hidden="true" />
+          Notification reminder
+        </span>
+        <input
+          type="checkbox"
+          checked={form.reminderEnabled}
+          onChange={(event) => patchForm({ reminderEnabled: event.target.checked })}
+        />
+      </label>
+
+      <fieldset>
+        <legend>Colour</legend>
+        <div className="color-picker">
+          {COLORS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={form.color === option.value ? "selected" : ""}
+              style={{ "--swatch": option.value }}
+              aria-label={option.name}
+              title={option.name}
+              onClick={() => patchForm({ color: option.value })}
+            />
+          ))}
+        </div>
+      </fieldset>
+    </>
   );
 }
 
@@ -819,25 +1195,45 @@ function HabitLeaderboard({ habits, habitStats }) {
         <p className="eyebrow">Habits</p>
         <h3>Streak board</h3>
       </div>
-      <div className="leaderboard">
-        {habits.map((habit) => {
-          const stats = habitStats[habit.id];
-          return (
-            <div className="leaderboard-row" key={habit.id} style={{ "--accent": habit.color }}>
-              <span className="leaderboard-dot" />
-              <div>
-                <strong>{habit.title}</strong>
-                <p>{stats.overall}% overall</p>
+      {habits.length === 0 ? (
+        <p className="muted-copy">Create a habit to start your streak board.</p>
+      ) : (
+        <div className="leaderboard">
+          {habits.map((habit) => {
+            const stats = habitStats[habit.id];
+            return (
+              <div className="leaderboard-row" key={habit.id} style={{ "--accent": habit.color }}>
+                <span className="leaderboard-dot" />
+                <div>
+                  <strong>{habit.title}</strong>
+                  <p>{stats.overall}% overall | {stats.streak}/{stats.targetStreak}d streak</p>
+                  <div className="progress-meter progress-meter--small">
+                    <span style={{ width: `${stats.streakProgress}%` }} />
+                  </div>
+                </div>
+                <span className="streak-pill">
+                  <Flame aria-hidden="true" />
+                  {stats.streakProgress}%
+                </span>
               </div>
-              <span className="streak-pill">
-                <Flame aria-hidden="true" />
-                {stats.streak}d
-              </span>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </article>
+  );
+}
+
+function EmptyState({ icon, title, actionLabel, onAction }) {
+  return (
+    <div className="empty-state">
+      {icon}
+      <h3>{title}</h3>
+      <button className="primary-button" type="button" onClick={onAction}>
+        <Plus aria-hidden="true" />
+        {actionLabel}
+      </button>
+    </div>
   );
 }
 
