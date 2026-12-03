@@ -217,10 +217,11 @@ h3 {
   height: 42px;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid var(--line);
+  border: 1px solid #b8c3cf;
   border-radius: 8px;
   background: var(--surface);
   color: var(--ink);
+  box-shadow: 0 1px 2px rgba(23, 32, 51, 0.08);
 }
 
 .icon-button:hover,
@@ -230,7 +231,7 @@ h3 {
 }
 
 .icon-button--light {
-  border-color: rgba(255, 255, 255, 0.42);
+  border-color: rgba(255, 255, 255, 0.72);
   background: #fff;
   color: var(--teal-dark);
 }
@@ -263,12 +264,22 @@ h3 {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 1px solid var(--line);
+  border: 1px solid #b8c3cf;
   border-radius: 8px;
   padding: 0 16px;
   background: #fff;
   color: var(--teal-dark);
   font-weight: 850;
+  box-shadow: 0 1px 2px rgba(23, 32, 51, 0.07);
+}
+
+.icon-button:hover,
+.icon-button:focus-visible,
+.secondary-button:hover,
+.secondary-button:focus-visible {
+  border-color: var(--teal-dark);
+  outline: 3px solid rgba(21, 151, 166, 0.16);
+  outline-offset: 1px;
 }
 
 .habits-list,
@@ -538,7 +549,7 @@ fieldset {
 .day-picker button {
   min-width: 0;
   min-height: 42px;
-  border: 1px solid var(--line);
+  border: 1px solid #b8c3cf;
   border-radius: 999px;
   background: #fff;
   color: var(--muted);
@@ -647,7 +658,7 @@ fieldset {
   width: 48px;
   height: 48px;
   place-items: center;
-  border: 2px solid var(--line);
+  border: 2px solid #aebac7;
   border-radius: 999px;
   background: #fff;
   color: #fff;
@@ -1022,21 +1033,174 @@ fieldset {
 }
 
 @media (max-width: 520px) {
+  .app {
+    background: #edf2f4;
+  }
+
+  .topbar {
+    padding: 14px 12px 12px;
+    background: var(--teal);
+  }
+
+  .topbar__content {
+    gap: 8px;
+  }
+
+  .topbar__content > div:first-child {
+    min-width: 0;
+    margin-right: auto;
+  }
+
+  .topbar__content .icon-button {
+    width: 40px;
+    height: 40px;
+  }
+
   .summary-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 14px;
+  }
+
+  .summary-pill {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 3px 5px;
+    padding: 8px;
+  }
+
+  .summary-pill svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .summary-pill span {
+    width: calc(100% - 22px);
+    font-size: 0.68rem;
+  }
+
+  .summary-pill strong {
+    width: calc(100% - 20px);
+    margin-left: 20px;
+    font-size: 0.88rem;
+  }
+
+  .view-tabs {
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .tab-button {
+    min-height: 44px;
+    gap: 5px;
+    padding: 0 5px;
+    font-size: 0.78rem;
+  }
+
+  .tab-button svg {
+    width: 16px;
+    height: 16px;
   }
 
   .tab-button span {
-    display: none;
+    display: inline;
+  }
+
+  .content {
+    padding: 14px 12px 28px;
+  }
+
+  .screen {
+    gap: 12px;
+  }
+
+  .section-heading,
+  .habit-card__header {
+    gap: 10px;
+  }
+
+  .section-heading h2 {
+    font-size: 1.25rem;
   }
 
   .day-row,
   .day-picker {
-    gap: 5px;
+    gap: 4px;
   }
 
   .day-row {
-    grid-template-columns: repeat(7, minmax(34px, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+
+  .day-dot {
+    min-height: 36px;
+  }
+
+  .day-dot span {
+    inset: auto auto 6px;
+    font-size: 0.58rem;
+  }
+
+  .day-dot svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .habit-card__header > div {
+    min-width: 0;
+  }
+
+  .habit-card__header p,
+  .goal-copy p {
+    overflow-wrap: anywhere;
+  }
+
+  .goal-item {
+    grid-template-columns: 40px minmax(0, 1fr) 40px;
+    gap: 8px;
+  }
+
+  .goal-check {
+    width: 40px;
+    height: 40px;
+  }
+
+  .onboarding-page {
+    padding: 12px 12px 24px;
+    background: linear-gradient(180deg, var(--teal) 0 188px, #edf2f4 188px 100%);
+  }
+
+  .onboarding-heading {
+    padding-top: 12px;
+  }
+
+  .onboarding-panel,
+  .empty-state {
+    padding: 14px;
+  }
+
+  .stepper {
+    gap: 5px;
+  }
+
+  .stepper span {
+    min-height: 36px;
+    padding: 0 3px;
+    font-size: 0.72rem;
+  }
+
+  .onboarding-form > .primary-button,
+  .onboarding-form > .secondary-button {
+    width: 100%;
+  }
+
+  .habit-modal {
+    max-height: calc(100dvh - 16px);
+    padding: 14px;
+  }
+
+  .modal-backdrop {
+    padding: 8px;
   }
 
   .habit-card,
@@ -1060,6 +1224,7 @@ fieldset {
 
   .email-code-card .secondary-button {
     grid-column: 1 / -1;
+    width: 100%;
   }
 
   .button-row {
