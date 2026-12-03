@@ -14,6 +14,7 @@ A private habit and goal tracker for building daily consistency.
 - View two-week completion charts and a habit streak board.
 - Saves data in the browser with local storage.
 
+
 This first version stores accounts in the browser only. A production app still needs a backend database and email provider for real account sync and real email delivery.
 
 ## Getting Started
