@@ -507,6 +507,16 @@ input:disabled {
   color: #9aa3af;
 }
 
+.password-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px;
+  gap: 8px;
+}
+
+.password-field .icon-button {
+  border-color: var(--line);
+}
+
 input:focus,
 textarea:focus {
   border-color: var(--teal);
@@ -890,7 +900,8 @@ fieldset {
 }
 
 .email-code-card {
-  display: flex;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   border: 1px solid var(--line);
@@ -922,7 +933,12 @@ fieldset {
 
 .email-code-card strong {
   color: var(--navy);
-  font-size: 1.4rem;
+  font-size: 1rem;
+}
+
+.email-link {
+  color: var(--teal-dark);
+  text-decoration: none;
 }
 
 .empty-state {
@@ -1036,6 +1052,14 @@ fieldset {
   .split-fields,
   .goal-input-row {
     grid-template-columns: 1fr;
+  }
+
+  .email-code-card {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+
+  .email-code-card .secondary-button {
+    grid-column: 1 / -1;
   }
 
   .button-row {

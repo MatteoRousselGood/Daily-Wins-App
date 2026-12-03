@@ -8,6 +8,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Flame,
+  Eye,
+  EyeOff,
   Lock,
   LogOut,
   Mail,
@@ -20,6 +22,7 @@ import {
   User,
   X
 } from "lucide-react";
+import { isSupabaseConfigured, supabase } from "./lib/supabase.js";
 
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -231,13 +234,26 @@ function maskEmail(email) {
   return `${visibleName}@${domain}`;
 }
 
+function buildEmailCodeHref(email, code) {
+  const subject = encodeURIComponent("Daily Wins verification code");
+  const body = encodeURIComponent(`Your Daily Wins verification code is ${code}.`);
+  return `mailto:${encodeURIComponent(email)}?subject=${subject}&body=${body}`;
+}
+
 function isScheduled(habit, date) {
   return habit.frequency.includes(mondayIndex(date));
 }
 
+function getHabitStartDate(habit) {
+  const createdAt = habit.createdAt || localISO(new Date());
+  const recordDates = Object.keys(habit.records || {}).sort();
+  const firstRecordDate = recordDates[0];
+  return fromISO(firstRecordDate && firstRecordDate < createdAt ? firstRecordDate : createdAt);
+}
+
 function scheduledDatesSince(habit, endDate = new Date()) {
   const dates = [];
-  let cursor = fromISO(habit.createdAt);
+  let cursor = getHabitStartDate(habit);
   const endISO = localISO(endDate);
 
   while (localISO(cursor) <= endISO) {
@@ -289,7 +305,7 @@ function getHabitStats(habit) {
 function getHabitStreak(habit) {
   let streak = 0;
   let cursor = new Date();
-  const createdAt = localISO(fromISO(habit.createdAt));
+  const createdAt = localISO(getHabitStartDate(habit));
 
   while (localISO(cursor) >= createdAt) {
     if (!isScheduled(habit, cursor)) {
@@ -404,7 +420,8 @@ function createHabitFromForm(formData) {
 }
 
 function App() {
-  const [authState, setAuthState] = useState(loadAuthState);
+  const [authState, setAuthState] = useState(createInitialAuthState);
+  const [authLoading, setAuthLoading] = useState(true);
   const [activeView, setActiveView] = useState("habits");
   const [weekStart, setWeekStart] = useState(startOfWeek(new Date()));
   const [isHabitModalOpen, setIsHabitModalOpen] = useState(false);
@@ -415,6 +432,79 @@ function App() {
     [authState.accounts, authState.activeAccountId]
   );
   const state = activeAccount?.data || createInitialState();
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setAuthLoading(false);
+      return undefined;
+    }
+
+    let alive = true;
+    const loadUser = async (user) => {
+      if (!user) {
+        if (alive) {
+          setAuthState(createInitialAuthState());
+          setAuthLoading(false);
+        }
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from("user_data")
+        .select("data")
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (error) {
+        console.error("Could not load tracker data", error);
+      }
+      if (!alive) return;
+
+      let accountData = normalizeState(data?.data || {
+        ...createInitialState(),
+        profile: { name: user.user_metadata?.name || "", email: user.email || "" }
+      });
+      try {
+        const pending = JSON.parse(localStorage.getItem("daily-wins-pending-onboarding") || "null");
+        if (pending?.email === (user.email || "").toLowerCase()) {
+          accountData = normalizeState(pending.data);
+          await supabase.from("user_data").upsert({ user_id: user.id, data: accountData });
+          localStorage.removeItem("daily-wins-pending-onboarding");
+        }
+      } catch {
+        localStorage.removeItem("daily-wins-pending-onboarding");
+      }
+      const account = {
+        id: user.id,
+        email: user.email || "",
+        name: user.user_metadata?.name || user.email || "",
+        data: accountData
+      };
+      setAuthState({ version: 4, activeAccountId: user.id, accounts: [account] });
+      setAuthLoading(false);
+    };
+
+    supabase.auth.getSession().then(({ data: { session } }) => loadUser(session?.user));
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      loadUser(session?.user);
+    });
+    return () => {
+      alive = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeAccount || authLoading || !isSupabaseConfigured) return;
+    const timer = window.setTimeout(async () => {
+      const { error } = await supabase.from("user_data").upsert({
+        user_id: activeAccount.id,
+        data: activeAccount.data,
+        updated_at: new Date().toISOString()
+      });
+      if (error) console.error("Could not save tracker data", error);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [activeAccount, authLoading]);
 
   const weekDays = useMemo(() => getWeekDays(weekStart), [weekStart]);
   const habitStats = useMemo(
@@ -526,7 +616,6 @@ function App() {
         index === accountIndex ? { ...account, data: nextData } : account
       );
       const next = { ...current, accounts };
-      saveAuthState(next);
       return next;
     });
   }
@@ -534,9 +623,6 @@ function App() {
   async function completeOnboarding({ profile, password, twoStepEnabled, goals, habit }) {
     const today = localISO(new Date());
     const email = normalizeEmail(profile.email);
-    const passwordSalt = createSalt();
-    const passwordHash = await hashPassword(email, password, passwordSalt);
-    const accountId = uid("account");
     const accountData = {
       version: 2,
       onboardingComplete: true,
@@ -554,45 +640,26 @@ function App() {
         completedAt: null
       }))
     };
-    const nextAuthState = {
-      ...authState,
-      activeAccountId: accountId,
-      accounts: [
-        ...authState.accounts,
-        {
-          id: accountId,
-          name: profile.name,
-          email,
-          passwordHash,
-          passwordSalt,
-          twoStep: {
-            enabled: Boolean(twoStepEnabled),
-            email,
-            verifiedAt: new Date().toISOString()
-          },
-          data: accountData
-        }
-      ]
-    };
-
-    saveAuthState(nextAuthState);
-    setAuthState(nextAuthState);
-  }
-
-  function loginAccount(accountId) {
-    setAuthState((current) => {
-      const next = { ...current, activeAccountId: accountId };
-      saveAuthState(next);
-      return next;
+    localStorage.setItem("daily-wins-pending-onboarding", JSON.stringify({ email, data: accountData }));
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: { data: { name: profile.name }, emailRedirectTo: window.location.origin }
     });
+    if (error) throw error;
+    if (data.session) {
+      const { error: saveError } = await supabase.from("user_data").upsert({
+        user_id: data.user.id,
+        data: accountData
+      });
+      if (saveError) throw saveError;
+      localStorage.removeItem("daily-wins-pending-onboarding");
+    }
   }
 
   function signOut() {
-    setAuthState((current) => {
-      const next = { ...current, activeAccountId: null };
-      saveAuthState(next);
-      return next;
-    });
+    supabase.auth.signOut();
+    setAuthState(createInitialAuthState());
     setActiveView("habits");
   }
 
@@ -622,7 +689,7 @@ function App() {
     updateState((current) => ({
       ...current,
       habits: current.habits.map((habit) => {
-        if (habit.id !== habitId || !isScheduled(habit, date) || iso < habit.createdAt) {
+        if (habit.id !== habitId || !isScheduled(habit, date)) {
           return habit;
         }
 
@@ -690,10 +757,10 @@ function App() {
   }
 
   if (!activeAccount) {
+    if (authLoading) return <div className="onboarding-page"><main className="onboarding-shell"><p>Loading your account...</p></main></div>;
     return (
       <AuthScreen
-        accounts={authState.accounts}
-        onLogin={loginAccount}
+        accounts={[]}
         onCreateAccount={completeOnboarding}
       />
     );
@@ -874,20 +941,18 @@ function App() {
   );
 }
 
-function AuthScreen({ accounts, onLogin, onCreateAccount }) {
-  const [mode, setMode] = useState(accounts.length > 0 ? "login" : "create");
+function AuthScreen({ onCreateAccount }) {
+  const [mode, setMode] = useState("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
-  const [pendingChallenge, setPendingChallenge] = useState(null);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
 
   if (mode === "create") {
     return (
       <OnboardingScreen
-        existingEmails={accounts.map((account) => account.email)}
         onComplete={onCreateAccount}
-        onShowLogin={accounts.length > 0 ? () => setMode("login") : null}
+        onShowLogin={() => setMode("login")}
       />
     );
   }
@@ -896,53 +961,10 @@ function AuthScreen({ accounts, onLogin, onCreateAccount }) {
     event.preventDefault();
     setError("");
 
-    const account = accounts.find((candidate) => candidate.email === normalizeEmail(email));
-    if (!account) {
-      setError("No account found for that email.");
-      return;
-    }
-
-    const passwordHash = await hashPassword(email, password, account.passwordSalt);
-    if (passwordHash !== account.passwordHash) {
-      setError("Email or password is incorrect.");
-      return;
-    }
-
-    if (account.twoStep?.enabled) {
-      setPendingChallenge({
-        accountId: account.id,
-        email: account.twoStep.email || account.email,
-        code: generateEmailCode(),
-        expiresAt: Date.now() + 10 * 60 * 1000
-      });
-      setCode("");
-      return;
-    }
-
-    onLogin(account.id);
-  }
-
-  function verifyCode(event) {
-    event.preventDefault();
-    setError("");
-
-    if (!pendingChallenge) {
-      setError("Start login again.");
-      return;
-    }
-
-    if (Date.now() > pendingChallenge.expiresAt) {
-      setPendingChallenge(null);
-      setError("That code expired.");
-      return;
-    }
-
-    if (code.trim() !== pendingChallenge.code) {
-      setError("That code does not match.");
-      return;
-    }
-
-    onLogin(pendingChallenge.accountId);
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email: normalizeEmail(email), password
+    });
+    if (signInError) setError(signInError.message);
   }
 
   return (
@@ -955,14 +977,13 @@ function AuthScreen({ accounts, onLogin, onCreateAccount }) {
 
         <section className="onboarding-panel" aria-labelledby="login-title">
           <div className="panel-title">
-            {pendingChallenge ? <ShieldCheck aria-hidden="true" /> : <Lock aria-hidden="true" />}
+            <Lock aria-hidden="true" />
             <div>
-              <p className="eyebrow">{pendingChallenge ? "Email code" : "Account"}</p>
-              <h2 id="login-title">{pendingChallenge ? "Two-step login" : "Welcome back"}</h2>
+              <p className="eyebrow">Account</p>
+              <h2 id="login-title">Welcome back</h2>
             </div>
           </div>
 
-          {!pendingChallenge ? (
             <form className="onboarding-form" onSubmit={handleLogin}>
               <label>
                 <span>Email</span>
@@ -974,61 +995,33 @@ function AuthScreen({ accounts, onLogin, onCreateAccount }) {
                   placeholder="you@example.com"
                 />
               </label>
-              <label>
-                <span>Password</span>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  placeholder="Password"
-                />
-              </label>
+              <PasswordField
+                label="Password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Password"
+              />
               {error && <p className="form-error">{error}</p>}
+              {message && <p role="status">{message}</p>}
               <button className="primary-button" type="submit" disabled={!email.trim() || !password}>
                 <ArrowRight aria-hidden="true" />
                 Log in
               </button>
+              <button className="secondary-button" type="button" onClick={async () => {
+                const { error: oauthError } = await supabase.auth.signInWithOAuth({
+                  provider: "github", options: { redirectTo: window.location.origin }
+                });
+                if (oauthError) setError(oauthError.message);
+              }}>
+                Continue with GitHub
+              </button>
+              <button className="secondary-button" type="button" onClick={async () => {
+                setError(""); setMessage("");
+                const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizeEmail(email));
+                if (resetError) setError(resetError.message);
+                else setMessage("Password reset email sent if that account exists.");
+              }} disabled={!email.trim()}>Forgot password?</button>
             </form>
-          ) : (
-            <form className="onboarding-form" onSubmit={verifyCode}>
-              <div className="email-code-card">
-                <Mail aria-hidden="true" />
-                <div>
-                  <span>{maskEmail(pendingChallenge.email)}</span>
-                  <strong>{pendingChallenge.code}</strong>
-                </div>
-              </div>
-              <label>
-                <span>Enter email code</span>
-                <input
-                  autoFocus
-                  inputMode="numeric"
-                  value={code}
-                  onChange={(event) => setCode(event.target.value)}
-                  placeholder="000000"
-                />
-              </label>
-              {error && <p className="form-error">{error}</p>}
-              <div className="button-row">
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={() => {
-                    setPendingChallenge(null);
-                    setCode("");
-                    setError("");
-                  }}
-                >
-                  <X aria-hidden="true" />
-                  Cancel
-                </button>
-                <button className="primary-button" type="submit" disabled={code.trim().length < 6}>
-                  <ShieldCheck aria-hidden="true" />
-                  Verify
-                </button>
-              </div>
-            </form>
-          )}
 
           <div className="auth-switch">
             <button className="secondary-button" type="button" onClick={() => setMode("create")}>
@@ -1053,6 +1046,9 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
   const [enteredEmailCode, setEnteredEmailCode] = useState("");
   const [goals, setGoals] = useState(["", "", "", "", ""]);
   const [habitForm, setHabitForm] = useState(createBlankHabitForm());
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [confirmationSent, setConfirmationSent] = useState(false);
   const filledGoals = goals.map((goal) => goal.trim()).filter(Boolean);
   const normalizedEmail = normalizeEmail(email);
   const emailAlreadyExists = existingEmails.includes(normalizedEmail);
@@ -1088,13 +1084,6 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
       return;
     }
 
-    if (twoStepEnabled) {
-      setEmailCode(generateEmailCode());
-      setEnteredEmailCode("");
-      setStep(1);
-      return;
-    }
-
     setStep(2);
   }
 
@@ -1104,8 +1093,13 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
       return;
     }
 
+    if (confirmationSent) return;
+
     const permission = habitForm.reminderEnabled ? await requestReminderPermission() : "default";
-    onComplete({
+    setSaving(true);
+    setError("");
+    try {
+      await onComplete({
       profile: {
         id: uid("profile"),
         name: name.trim(),
@@ -1119,7 +1113,28 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
         ...habitForm,
         reminderPermission: permission
       })
-    });
+      });
+      setConfirmationSent(true);
+    } catch (submitError) {
+      setError(submitError.message || "Could not create your account. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (confirmationSent) {
+    return (
+      <div className="onboarding-page">
+        <main className="onboarding-shell">
+          <section className="onboarding-panel">
+            <p className="eyebrow">Check your inbox</p>
+            <h1>Confirm your email</h1>
+            <p>Use the confirmation link from Supabase to finish creating your account, then sign in.</p>
+            {onShowLogin && <button className="secondary-button" type="button" onClick={onShowLogin}>Back to log in</button>}
+          </section>
+        </main>
+      </div>
+    );
   }
 
   return (
@@ -1131,8 +1146,8 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
         </div>
 
         <div className="stepper" aria-label="Setup steps">
-          {["Account", "Verify", "Goals", "Habit"].map((label, index) => (
-            <span key={label} className={index <= step ? "active" : ""}>
+          {["Account", "Goals", "Habit"].map((label, index) => (
+            <span key={label} className={index <= Math.max(0, step - 1) ? "active" : ""}>
               {label}
             </span>
           ))}
@@ -1167,35 +1182,19 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
                   placeholder="you@example.com"
                 />
               </label>
-              <label>
-                <span>Password</span>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  placeholder="At least 8 characters"
-                />
-              </label>
-              <label>
-                <span>Confirm password</span>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
-                  placeholder="Repeat password"
-                />
-              </label>
-              <label className="toggle-row">
-                <span>
-                  <ShieldCheck aria-hidden="true" />
-                  Email two-step
-                </span>
-                <input
-                  type="checkbox"
-                  checked={twoStepEnabled}
-                  onChange={(event) => setTwoStepEnabled(event.target.checked)}
-                />
-              </label>
+              <PasswordField
+                label="Password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="At least 8 characters"
+              />
+              <PasswordField
+                label="Confirm password"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                placeholder="Repeat password"
+              />
+              <p className="helper-copy">Supabase will send an email confirmation link to verify your account.</p>
               {emailAlreadyExists && <p className="form-error">An account already uses that email.</p>}
               {password && password.length < 8 && <p className="form-error">Password needs at least 8 characters.</p>}
               {confirmPassword && password !== confirmPassword && <p className="form-error">Passwords do not match.</p>}
@@ -1228,13 +1227,14 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
               </div>
             </div>
             <div className="onboarding-form">
-              <div className="email-code-card">
-                <Mail aria-hidden="true" />
-                <div>
-                  <span>{maskEmail(normalizedEmail)}</span>
-                  <strong>{emailCode}</strong>
-                </div>
-              </div>
+              <EmailCodeDelivery
+                email={normalizedEmail}
+                code={emailCode}
+                onRegenerate={() => {
+                  setEmailCode(generateEmailCode());
+                  setEnteredEmailCode("");
+                }}
+              />
               <label>
                 <span>Enter email code</span>
                 <input
@@ -1332,9 +1332,10 @@ function OnboardingScreen({ existingEmails = [], onComplete, onShowLogin }) {
             </div>
             <form className="habit-form" onSubmit={finishOnboarding}>
               <HabitFields form={habitForm} onChange={setHabitForm} autoFocus />
-              <button className="primary-button" type="submit" disabled={!canFinish}>
+              {error && <p className="form-error" role="alert">{error}</p>}
+              <button className="primary-button" type="submit" disabled={!canFinish || saving}>
                 <Check aria-hidden="true" />
-                Start tracking
+                {saving ? "Creating account..." : "Start tracking"}
               </button>
             </form>
           </section>
@@ -1365,6 +1366,56 @@ function TabButton({ icon, label, active, onClick }) {
       {icon}
       <span>{label}</span>
     </button>
+  );
+}
+
+function EmailCodeDelivery({ email, code, onRegenerate }) {
+  return (
+    <div className="email-code-card">
+      <Mail aria-hidden="true" />
+      <div>
+        <span>{maskEmail(email)}</span>
+        <strong>Email code ready</strong>
+      </div>
+      <a className="secondary-button email-link" href={buildEmailCodeHref(email, code)}>
+        <Mail aria-hidden="true" />
+        Open email app
+      </a>
+      {onRegenerate && (
+        <button className="secondary-button" type="button" onClick={onRegenerate}>
+          <ArrowRight aria-hidden="true" />
+          New code
+        </button>
+      )}
+    </div>
+  );
+}
+
+function PasswordField({ label, value, onChange, placeholder }) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <label className="password-label">
+      <span>{label}</span>
+      <div className="password-field">
+        <input
+          aria-label={label}
+          type={visible ? "text" : "password"}
+          value={value}
+          onChange={onChange}
+          placeholder={placeholder}
+        />
+        <button
+          className="icon-button"
+          type="button"
+          aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+          title={visible ? `Hide ${label}` : `Show ${label}`}
+          onClick={() => setVisible((current) => !current)}
+        >
+          {visible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+        </button>
+      </div>
+    </label>
   );
 }
 
@@ -1423,11 +1474,8 @@ function HabitCard({ habit, stats, weekDays, onCycleStatus, onDelete }) {
           const scheduled = isScheduled(habit, date);
           const status = habit.records[iso];
           const isToday = iso === localISO(new Date());
-          const beforeStart = iso < habit.createdAt;
-          const disabled = !scheduled || isFuture(date) || beforeStart;
-          const labelStatus = beforeStart
-            ? "before start"
-            : status || (scheduled ? "not marked" : "not scheduled");
+          const disabled = !scheduled || isFuture(date);
+          const labelStatus = status || (scheduled ? "not marked" : "not scheduled");
 
           return (
             <button
@@ -1483,7 +1531,7 @@ function HabitModal({ onClose, onSubmit }) {
         <div className="modal-heading">
           <div>
             <p className="eyebrow">New habit</p>
-            <h2 id="new-habit-title">Create your rhythm</h2>
+            <h2 id="new-habit-title">Add habit</h2>
           </div>
           <button className="icon-button" type="button" aria-label="Close" title="Close" onClick={onClose}>
             <X aria-hidden="true" />
